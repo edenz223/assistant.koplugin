@@ -799,8 +799,8 @@ File configuration.lua will be preserved.]]),
         {
             text = _("OTA Update"),
             callback = function(touchmenu_instance)
-                local ota_github_url = assistant.config:getFeature("ota_github_url", "https://codeload.github.com/omer-faruq/assistant.koplugin")
-                local default_repo = "omer-faruq/assistant.koplugin"
+                local ota_github_url = Updater.getUpdateSources(assistant).download
+                local default_repo = "edenz223/assistant.koplugin"
                 if Updater.extractRepoFromUrl then
                     default_repo = Updater.extractRepoFromUrl(ota_github_url) or default_repo
                 end

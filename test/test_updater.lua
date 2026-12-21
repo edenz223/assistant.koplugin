@@ -57,6 +57,24 @@ local tests = {
         assert.equal(values.ota_github_url, sources.download)
     end),
 
+    test("getDefaultOtaInput: ignores stale cached tag and returns current or newer tag", function()
+        local function make_assistant(version, saved_latest)
+            return {
+                meta = { version = version },
+                settings = {
+                    readSetting = function(_, key)
+                        if key == updater.LATEST_VERSION_KEY then return saved_latest end
+                        return nil
+                    end,
+                },
+            }
+        end
+        assert.equal("v2026.12.21.1", updater.getDefaultOtaInput(make_assistant("2026.12.21.1", "v1.18")))
+        assert.equal("v2026.12.21.1", updater.getDefaultOtaInput(make_assistant("2026.12.21.1", "v2026.12.21.1")))
+        assert.equal("v2026.12.22.1", updater.getDefaultOtaInput(make_assistant("2026.12.21.1", "v2026.12.22.1")))
+        assert.equal("main", updater.getDefaultOtaInput(make_assistant("1.23-dev", "v2026.12.22.1")))
+    end),
+
     test("date versions: revision, date rollover and old upstream version", function()
         assert.isTrue(updater.isVersionNewer("2026.10.29.2", "2026.10.29.1"))
         assert.isTrue(updater.isVersionNewer("2026.10.30.1", "2026.10.29.2"))

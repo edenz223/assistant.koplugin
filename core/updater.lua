@@ -675,10 +675,10 @@ local function getDefaultOtaInput(assistant)
     local current = tostring(effective_meta.version)
     if current:find("-dev", 1, true) then return "main" end
     local saved = getSavedLatestVersion(assistant)
-    if saved and saved ~= "" then
+    if saved and saved ~= "" and isVersionNewer(saved, current) then
         return saved
     end
-    -- No saved latest: fallback to current stable version as tag (v-prefix)
+    -- No newer saved latest: fallback to current stable version as tag (v-prefix)
     -- Ensure tag format matches GitHub tags (v1.16)
     local cur_stripped = current:match("^v?(.*)$") or current
     if cur_stripped ~= "" then
