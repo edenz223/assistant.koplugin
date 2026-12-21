@@ -101,6 +101,27 @@ BaseHandler.CODE_SERVER_ERROR       = "SERVER_ERROR"
 BaseHandler.PROTOCOL_NON_200 = "X-NON-200-STATUS:"
 BaseHandler.MAX_RETRIES = 8
 
+-- Legacy standalone handler names from old configurations. Each one is the
+-- OpenAI wire format, so it resolves to the openai handler.
+local LEGACY_OPENAI_HANDLERS = {
+    deepseek   = true,
+    groq       = true,
+    mistral    = true,
+    ollama     = true,
+    openrouter = true,
+}
+
+--- Resolve a configured handler name to the handler module that implements
+--- it. Legacy standalone names map onto their wire format; canonical names
+--- and handlers with real modules (gemma, gigachat) pass through.
+--- @param name string|nil configured handler name
+--- @return string|nil resolved handler name
+function BaseHandler.resolveHandlerName(name)
+    if type(name) ~= "string" then return name end
+    if LEGACY_OPENAI_HANDLERS[name] then return "openai" end
+    return name
+end
+
 --- Prefix an error message with its HTTP status code for quick triage.
 --- Numeric codes in the 100-599 range get a "[NNN] " prefix; failures
 --- without an HTTP code (nil, socket error strings, other internal codes)
@@ -412,6 +433,18 @@ function BaseHandler:SyncOptions(querier, overlay)
 end
 
 function BaseHandler:FetchModels()
+end
+
+--- Models-list endpoint URL: an explicit models_url wins, then OpenRouter's
+--- guardrail-filtered /models/user, otherwise the standard /models. Gemini
+--- overrides this because its base_url already ends with /models.
+--- @return string url
+function BaseHandler:getModelsUrl()
+    if self.models_url then return self.models_url end
+    if self.base_url:match("openrouter%.ai") then
+        return self.base_url .. "/models/user"
+    end
+    return self.base_url .. "/models"
 end
 
 --- Strip known API path suffixes from base_url.

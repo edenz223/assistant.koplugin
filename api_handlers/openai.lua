@@ -96,12 +96,6 @@ function OpenAIHandler:getApiUrl()
     return self.base_url .. "/chat/completions"
 end
 
---- Return the full models-list endpoint URL.
---- Overridable per-handler (e.g. OpenRouter's guardrail-filtered /models/user).
-function OpenAIHandler:getModelsUrl()
-    return self.models_url or (self.base_url .. "/models")
-end
-
 function OpenAIHandler:FetchModels()
     local model_url = self:getModelsUrl()
     local infomsg = InfoMessage:new{
@@ -148,10 +142,9 @@ function OpenAIHandler:extractErrorMessage(body)
 end
 
 --- Connection test: minimal non-stream chat request with the static echo
---- instruction. Inherited by the OpenAI-compatible aliases (deepseek,
---- ollama, openrouter, mistral, groq, gigachat). Whitelisted
---- additional_parameters ride along, so the request carries the same
---- reasoning options a real query would send.
+--- instruction. Inherited by the OpenAI-compatible handlers (gemma,
+--- gigachat). Whitelisted additional_parameters ride along, so the request
+--- carries the same reasoning options a real query would send.
 function OpenAIHandler:Test()
     local body = {
         model    = self.model,
