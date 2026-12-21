@@ -92,8 +92,9 @@ local function createAddNoteButton(viewer)
                     text = _("Annotation added successfully"),
                     timeout = 2
                 })
-                -- A second tap would only duplicate the highlight, so close.
-                viewer:onClose()
+                -- A second tap would only duplicate the highlight, and the saved
+                -- highlight is now painted, so close all viewer and selection popups.
+                viewer:HoldClose()
             end
         end,
         hold_callback = function()
@@ -672,11 +673,11 @@ function ResultViewer:HoldClose()
   end
   -- FileManager registers dictionary but no highlight (no open book), so
   -- both are optional here; every other ui.highlight access guards the same.
-  local ui = self.assistant.ui
-  if ui and ui.dictionary and ui.dictionary.dict_window then
+  local ui = (self.assistant and self.assistant.ui) or self.ui
+  if ui and ui.dictionary and ui.dictionary.dict_window and ui.dictionary.dict_window.onClose then
     ui.dictionary.dict_window:onClose()
   end
-  if ui and ui.highlight then
+  if ui and ui.highlight and ui.highlight.onClose then
     ui.highlight:onClose()
   end
 end

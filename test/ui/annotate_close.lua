@@ -173,6 +173,33 @@ do
     UIManager:close(viewer)
 end
 
+-- (d) success also dismisses stacked viewers, dict_window and KOReader highlight popup
+do
+    local highlight_closed, dict_closed = 0, 0
+    ui.highlight.highlight_dialog = { open = true }
+    ui.highlight.onClose = function(self)
+        highlight_closed = highlight_closed + 1
+        self.highlight_dialog = nil
+        self:clear()
+    end
+    ui.dictionary.dict_window = {
+        onClose = function() dict_closed = dict_closed + 1 end,
+    }
+    local parent_viewer = make_viewer()
+    UIManager:show(parent_viewer)
+    local child_viewer = make_viewer()
+    UIManager:show(child_viewer)
+    save_highlight_result = 1
+    annotate_button(child_viewer).callback()
+    check("stacked child closed", not UIManager:isWidgetShown(child_viewer))
+    check("stacked parent closed", not UIManager:isWidgetShown(parent_viewer))
+    eq("dict_window closed", dict_closed, 1)
+    eq("KOReader highlight popup closed", highlight_closed, 1)
+    eq("highlight_dialog cleared", ui.highlight.highlight_dialog, nil)
+    ui.highlight.onClose = nil
+    ui.dictionary.dict_window = nil
+end
+
 UIManager.show, UIManager.close = real_show, real_close
 
 print(string.format("\nannotate_close: %d passed, %d failed", passed, failed))
