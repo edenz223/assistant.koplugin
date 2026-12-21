@@ -45,7 +45,8 @@ local ASUtils = require("utils/base")
 local TextUtils = require("utils/text")
 local Trapper = require("ui/trapper")
 local ViewerCSS = require("dialogs/css")
-local SettingsMenu = require("dialogs/settings_menu")local Notebook = require("feature/notebook")
+local SettingsMenu = require("dialogs/settings_menu")
+local Notebook = require("feature/notebook")
 local Annotate = require("feature/annotate")
 
 -- Viewer CSS lives in dialogs/css.lua (shared with the notebook viewer);
@@ -177,7 +178,7 @@ function ResultViewer:init()
   self._old_virtual_line_num = 1
 
   -- Minimalist mode (Response Settings): the reply itself is the whole UI, so
-  -- the result window keeps a single Close button, drops the Question /
+  -- the result window stacks its remaining buttons one per row, drops the Question /
   -- Response / Thought labels (built by the dialogs) and hides reasoning and
   -- follow-up questions. Read once here: the button rows are built in init().
   self.minimalist = self.assistant.settings:readSetting("minimalist_mode", false)
@@ -320,7 +321,7 @@ function ResultViewer:init()
   end
 
   -- Close is the one button every layout keeps; it stays last in the action
-  -- row and alone in the minimalist row.
+  -- row (and becomes the bottom full-width row in minimalist mode).
   local function new_close_button()
     return {
       text = _("Close"),
@@ -337,9 +338,10 @@ function ResultViewer:init()
   --   Actions (Close rightmost): Ask Another Question?, Annotate?, Save?,
   --                              caller extra_buttons, Close
   -- Minimalist mode drops the navigation row and the two actions that only
-  -- add chrome (Ask Another Question, Save). What it keeps are the actions
-  -- that act on the answer itself: Annotate, and caller extra_buttons (the
-  -- dictionary viewer contributes Vocabulary Builder there).
+  -- add chrome (Ask Another Question, Save), and stacks each remaining
+  -- action button onto its own full-width row for one-handed reach.
+  -- What it keeps are the actions that act on the answer itself: Annotate,
+  -- caller extra_buttons (e.g. Vocabulary Builder), and Close.
   local show_ask = not self.minimalist and self.onSubmit ~= nil
   local show_annotate = self.ui and self.is_show_addnote
   local show_save = not self.minimalist
@@ -493,7 +495,13 @@ function ResultViewer:init()
     if nav_row then
       table.insert(buttons, nav_row)
     end
-    table.insert(buttons, action_row)
+    if self.minimalist then
+      for i = 1, #action_row do
+        table.insert(buttons, { action_row[i] })
+      end
+    else
+      table.insert(buttons, action_row)
+    end
   end
   if buttons[#buttons] == nil then
     table.insert(buttons, {})
