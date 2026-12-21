@@ -170,6 +170,7 @@ function ResultViewer:init()
     w = Screen:getWidth(),
     h = Screen:getHeight(),
   }
+  local has_explicit_height = self.height ~= nil
   self.width = self.width or Screen:getWidth() - Screen:scaleBySize(30)
   self.height = self.height or Screen:getHeight() - Screen:scaleBySize(30)
 
@@ -514,9 +515,33 @@ function ResultViewer:init()
     show_parent = self,
   }
 
-  local textw_height = self.height - self.titlebar:getHeight() - self.button_table:getSize().h
+  local max_textw_height = self.height - self.titlebar:getHeight() - self.button_table:getSize().h
+  local textw_height = max_textw_height
 
   self.scroll_text_w = self:_buildScrollWidget(textw_height)
+
+  -- Minimalist mode shrinks single-page replies to fit their content so the
+  -- centered window places bottom action buttons in the lower-middle area.
+  if self.minimalist and not has_explicit_height then
+    local htmlbox = self.scroll_text_w.htmlbox_widget
+    local single_h = htmlbox and htmlbox.getSinglePageHeight and htmlbox:getSinglePageHeight()
+    if type(single_h) == "number" and single_h >= 0 then
+      local pad_h = 2 * self.text_padding + 2 * self.text_margin
+      local min_textw_h = math.floor(self.height * 0.2)
+      local fitted_h = math.max(min_textw_h, single_h + pad_h + Size.padding.large)
+      if fitted_h < max_textw_height then
+        local shrunk = self:_buildScrollWidget(fitted_h)
+        if shrunk.htmlbox_widget and shrunk.htmlbox_widget.page_count == 1 then
+          if htmlbox.free then htmlbox:free() end
+          self.scroll_text_w = shrunk
+          textw_height = fitted_h
+          self.height = self.titlebar:getHeight() + textw_height + self.button_table:getSize().h
+        elseif shrunk.htmlbox_widget and shrunk.htmlbox_widget.free then
+          shrunk.htmlbox_widget:free()
+        end
+      end
+    end
+  end
 
   self.textw = FrameContainer:new {
     padding = self.text_padding,

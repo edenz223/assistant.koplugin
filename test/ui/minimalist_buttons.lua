@@ -15,6 +15,7 @@ end
 local wb = require("test.wbuilder")
 local UIManager = wb.UIManager
 local ResultViewer = require("dialogs/viewer")
+local Device = require("device")
 local _ = require("core/gettext")
 
 local passed, failed = 0, 0
@@ -79,6 +80,14 @@ do
     eq("minimalist highlight: Annotate spans full button_table width", annotate_w, table_w)
     eq("minimalist highlight: Close spans full button_table width", close_btn:getSize().w, table_w)
 
+    local screen_h = Device.screen:getHeight()
+    local frame_h = viewer.frame:getSize().h
+    check("minimalist short reply: frame shrinks below full height",
+        frame_h < math.floor(screen_h * 0.75),
+        string.format("frame_h=%d, screen_h=%d", frame_h, screen_h))
+    eq("minimalist short reply: stays single page after shrink",
+        viewer.scroll_text_w.htmlbox_widget.page_count, 1)
+
     close_btn.callback()
     check("minimalist highlight: Close callback closes viewer", not UIManager:isWidgetShown(viewer))
 end
@@ -117,7 +126,30 @@ do
     UIManager:close(viewer)
 end
 
--- 4. Standard mode keeps nav row + single combined action row
+-- 3b. Minimalist multi-page reply expands to full window height
+do
+    local long_lines = {}
+    for i = 1, 80 do
+        long_lines[i] = string.format("Line %d: A long paragraph to force multiple pages in the viewer.", i)
+    end
+    local viewer = ResultViewer:new{
+        assistant = make_assistant(true),
+        ui = make_ui(),
+        text = table.concat(long_lines, "\n\n"),
+        is_show_addnote = true,
+    }
+    UIManager:show(viewer)
+    local screen_h = Device.screen:getHeight()
+    local full_h = screen_h - Device.screen:scaleBySize(30)
+    check("minimalist long reply: expands to full height",
+        viewer.frame:getSize().h >= full_h - 4,
+        string.format("frame_h=%d, full_h=%d", viewer.frame:getSize().h, full_h))
+    check("minimalist long reply: spans multiple pages",
+        viewer.scroll_text_w.htmlbox_widget.page_count > 1)
+    UIManager:close(viewer)
+end
+
+-- 4. Standard mode keeps nav row + single combined action row and full height
 do
     local viewer = ResultViewer:new{
         assistant = make_assistant(false),
@@ -131,6 +163,11 @@ do
     eq("standard mode: 2 rows (nav + action)", #rows, 2)
     eq("standard mode: nav row has 4 buttons", #rows[1], 4)
     eq("standard mode: action row has 4 buttons", #rows[2], 4)
+    local screen_h = Device.screen:getHeight()
+    local full_h = screen_h - Device.screen:scaleBySize(30)
+    check("standard mode short reply: keeps full height",
+        viewer.frame:getSize().h >= full_h - 4,
+        string.format("frame_h=%d, full_h=%d", viewer.frame:getSize().h, full_h))
     UIManager:close(viewer)
 end
 
