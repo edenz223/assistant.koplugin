@@ -326,6 +326,34 @@ end
 -- Answer appending: shared by all entry adapters
 -- ===========================================================================
 
+---@class Conversation.PromptTurnOptions
+---@field settings table Assistant settings
+---@field prompt_config table Prompt configuration used for suggestion policy
+---@field suggestion_config table|nil Prompt configuration deciding suggestions (defaults to prompt_config)
+---@field content string Formatted prompt content
+---@field user_input string|nil Additional user input for display metadata
+---@field prompt_title string|nil Display title of the selected prompt
+---@field highlight_text string|nil Selection associated with the turn
+
+---Build a preset-prompt user message and attach display/request metadata.
+---@param opts Conversation.PromptTurnOptions
+---@return table message User message with metadata in its metatable
+---@return boolean suggestions Whether the response should show suggestions
+function Conversation.build_prompt_turn(opts)
+    local suggestions = Prompts.isSuggestionsEnabled(
+        opts.settings, opts.suggestion_config or opts.prompt_config)
+    local message = {
+        role = "user",
+        content = opts.content,
+    }
+    ASUtils.set_attr(message, "user_input", opts.user_input)
+    ASUtils.set_attr(message, "prompt_title", opts.prompt_title)
+    ASUtils.set_attr(message, "highlight_text", opts.highlight_text)
+    ASUtils.set_attr(message, "use_websearch", opts.prompt_config.use_websearch or false)
+    ASUtils.set_attr(message, "show_suggestions", suggestions)
+    return message, suggestions
+end
+
 ---Append an assistant answer to the history with the suggestion switch set.
 ---@param message_history table[] Canonical history to extend
 ---@param answer string The final answer text
@@ -337,6 +365,30 @@ function Conversation.append_answer(message_history, answer, suggestions)
     }
     ASUtils.set_attr(assistant_msg, "show_suggestions", suggestions)
     table.insert(message_history, assistant_msg)
+end
+
+---@class Conversation.QueryAndAppendRequest
+---@field message_history table[] Canonical history to extend
+---@field title string|nil Request title
+---@field options table|nil Querier options
+---@field show_suggestions boolean|nil Suggestion switch for the answer
+---@field append_answer string|nil "if_present" to skip an empty answer
+
+---Run a query and append its answer to the history.
+---@param querier table Querier instance
+---@param request Conversation.QueryAndAppendRequest
+---@return string|nil answer
+---@return string|table|nil err
+function Conversation.query_and_append(querier, request)
+    local answer, err = querier:query(request.message_history, request.title, request.options)
+    if err then
+        querier:showError(err, request.message_history)
+        return nil, err
+    end
+    if request.append_answer ~= "if_present" or answer then
+        Conversation.append_answer(request.message_history, answer, request.show_suggestions)
+    end
+    return answer
 end
 
 return Conversation

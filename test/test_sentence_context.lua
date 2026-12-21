@@ -6,7 +6,8 @@ local SentenceContext = require("utils/sentence_context")
 local saved = {}
 local stubs = { "ui/widget/horizontalgroup", "ui/widget/horizontalspan",
     "ui/widget/verticalspan", "ui/widget/linewidget", "ui/trapper",
-    "dialogs/viewer", "dialogs/settings_menu", "feature/notebook" }
+    "dialogs/viewer", "dialogs/settings_menu", "feature/notebook",
+    "feature/annotate", "dialogs/translate_quick" }
 for i, name in ipairs(stubs) do
     saved[name] = package.loaded[name]
     package.loaded[name] = {}

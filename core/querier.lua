@@ -9,6 +9,7 @@ local TextWidget = require("ui/widget/textwidget")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local UIManager = require("ui/uimanager")
+local Geom = require("ui/geometry")
 local Font = require("ui/font")
 local Size = require("ui/size")
 local koutil = require("util")
@@ -19,6 +20,7 @@ local ffi = require("ffi")
 local ffiutil = require("ffi/util")
 local Device = require("device")
 local ASUtils = require("utils/base")
+local StreamDecoder = require("core/stream_decoder")
 local TextUtils = require("utils/text")
 local ToolExecutor = require("core/tool_executor")
 local Conversation = require("core/conversation")
@@ -230,8 +232,9 @@ end
 
 -- Status row labels, keyed by self.stream_phase. The leading glyphs stay
 -- outside _() (non-ASCII msgids corrupt through gettext).
+local WAITING_TEXT = _("Waiting for the model ...")
 local STREAM_STATUS_LABELS = {
-    waiting   = "⌛ " .. _("Waiting for the model ..."),
+    waiting   = "⌛ " .. WAITING_TEXT,
     reasoning = "☕ " .. _("Thinking ..."),
     answer    = "✍ " .. _("Composing answer ..."),
 }
@@ -241,6 +244,23 @@ local STREAM_STATUS_LABELS = {
 -- the `_added_widgets` budget, then moves it from above the buttons to vgroup[2].
 local StreamDialog = InputDialog:extend{}
 
+--- Region a status-row update has to repaint: one full-width line at the
+--- row's position. Full width because a shorter label must erase the tail of
+--- the previous one; one line because that is all the row ever paints.
+--- The vgroup stacks the row directly under the title bar, whose dimen is
+--- maintained by TitleBar:paintTo.
+--- @return table|nil region, nil before the dialog has been painted once
+function StreamDialog:getStatusRegion()
+    local bar = self.title_bar and self.title_bar.dimen
+    if not bar or not self._status_row then return nil end
+    return Geom:new{
+        x = bar.x,
+        y = bar.y + bar.h,
+        w = bar.w,
+        h = self._status_row:getSize().h,
+    }
+end
+
 --- Set the status row text. An unchanged label is a no-op.
 --- @param label string
 function StreamDialog:setStatus(label)
@@ -248,7 +268,9 @@ function StreamDialog:setStatus(label)
     self.status_label = label
     if self._status_widget then
         self._status_widget:setText(label)
-        UIManager:setDirty(self, function() return "ui", self.dialog_frame.dimen end)
+        -- Repaint only the row: a whole-dialog refresh per waiting-animation
+        -- frame blocks the UI thread on e-ink and starves input polling.
+        UIManager:setDirty(self, function() return "ui", self:getStatusRegion() end)
     end
 end
 
@@ -509,6 +531,37 @@ function Querier:query(message_history, title, opts)
         return true, search_results
     end
 
+    -- Shared staging for one tool-call round: build the raw assistant payload
+    -- (stream path only; non-stream already has res.raw_assistant), run the
+    -- search, build tool-result messages, and stage them in QueryRun.
+    -- Returns ok, err, new_tool_rounds.
+    local function stageToolRound(tool_calls_array, raw_assistant, content, tool_rounds, format, query_run)
+        if raw_assistant == nil then
+            local build_ok, built = ToolExecutor.buildRawAssistantForToolCall(tool_calls_array, format, content)
+            if not build_ok then
+                return false, built, tool_rounds
+            end
+            raw_assistant = built
+        end
+
+        local search_ok, search_results = executeSearch(tool_calls_array, tool_rounds)
+        if not search_ok then
+            return false, search_results, tool_rounds
+        end
+        tool_rounds = tool_rounds + #search_results
+
+        local tool_msgs, build_err = ToolExecutor.buildToolResultMessages({
+            raw_assistant  = raw_assistant,
+            format         = format,
+            search_results = search_results,
+        })
+        if not tool_msgs then
+            return false, build_err, tool_rounds
+        end
+
+        query_run:add_wire_messages(tool_msgs)
+        return true, nil, tool_rounds
+    end
 
     local res, err
 
@@ -611,43 +664,17 @@ function Querier:query(message_history, title, opts)
 
                 -- Build tool result and append to history
                 local format = ToolExecutor.getHandlerFormat(self.handler_name)
-                local build_ok, raw_assistant = ToolExecutor.buildRawAssistantForToolCall(tool_calls_array, format, content)
-                if not build_ok then
+                local stage_ok, stage_err, new_tool_rounds = stageToolRound(tool_calls_array, nil, content, tool_rounds, format, query_run)
+                if not stage_ok then
                     res = nil
-                    err = raw_assistant
-                    logger.warn("failed to buildRawAssistantForToolCall", "content=" .. tostring(content):sub(1, 200), "tool_calls=#" .. #tool_calls_array)
-                    break
-                end
-
-                local search_ok, search_results
-                search_ok, search_results = executeSearch(tool_calls_array, tool_rounds)
-                if not search_ok then
-                    res = nil
-                    err = search_results
+                    err = stage_err
                     if err ~= self.handler.CODE_CANCELLED then
-                        logger.warn("failed to executeSearch at round", tool_rounds, "DETAIL", tostring(search_results):sub(1, 200),
-                                            "content=" .. tostring(content):sub(1, 200), "tool_calls=#" .. #tool_calls_array)
+                        logger.warn("failed to stage tool round", tostring(stage_err):sub(1, 200), "tool_calls=#" .. #tool_calls_array)
                     end
                     query_run:rollback()
                     break
                 end
-                tool_rounds = tool_rounds + #search_results
-
-                local tool_msgs, build_err = ToolExecutor.buildToolResultMessages({
-                    raw_assistant  = raw_assistant,
-                    format         = format,
-                    search_results = search_results,
-                })
-
-                if not tool_msgs then
-                    res = nil
-                    err = build_err
-                    logger.warn("failed to buildToolResultMessages", "content=" .. tostring(content):sub(1, 200), "tool_calls=#" .. #tool_calls_array, build_err)
-                    query_run:rollback()
-                    break
-                end
-
-                query_run:add_wire_messages(tool_msgs)
+                tool_rounds = new_tool_rounds
 
                 -- query_option stays unchanged; loop will call handler:query again with augmented history
                 res = nil
@@ -708,37 +735,23 @@ function Querier:query(message_history, title, opts)
                 end
 
                 -- Build tool result and stage in QueryRun
-                local search_ok, search_results
+                local format = ToolExecutor.getHandlerFormat(self.handler_name)
+                local stage_ok, stage_err, new_tool_rounds
                 if tool_rounds < MAX_TOOL_ROUNDS then
-                    search_ok, search_results = executeSearch(res.tool_calls, tool_rounds)
+                    stage_ok, stage_err, new_tool_rounds = stageToolRound(res.tool_calls, res.raw_assistant, nil, tool_rounds, format, query_run)
+                else
+                    stage_ok, stage_err, new_tool_rounds = false, _("Too many tool-call rounds; aborting."), tool_rounds
                 end
-                if not search_ok then
+                if not stage_ok then
                     res = nil
-                    err = search_results
+                    err = stage_err
                     if err ~= self.handler.CODE_CANCELLED then
-                        logger.warn("failed to executeSearch", "res=" .. tostring(res):sub(1, 200))
+                        logger.warn("failed to stage tool round", "res=" .. tostring(res):sub(1, 200), stage_err)
                     end
                     query_run:rollback()
                     break
                 end
-                tool_rounds = tool_rounds + #search_results
-
-                local format = ToolExecutor.getHandlerFormat(self.handler_name)
-                local tool_msgs, build_err = ToolExecutor.buildToolResultMessages({
-                    raw_assistant  = res.raw_assistant,
-                    format         = format,
-                    search_results = search_results,
-                })
-
-                if not tool_msgs then
-                    res = nil
-                    err = build_err
-                    logger.warn("failed to buildToolResultMessages", "res=" .. tostring(res):sub(1, 200), build_err)
-                    query_run:rollback()
-                    break
-                end
-
-                query_run:add_wire_messages(tool_msgs)
+                tool_rounds = new_tool_rounds
 
                 -- Refresh the loading indicator for the follow-up request
                 UIManager:close(self.handler:resetTrapWidget())
@@ -872,25 +885,33 @@ function Querier:showStremDialog(res, request_title, request_identity)
     end
     updateStatusRow()
 
-    -- Set up waiting animation
+    -- Set up waiting animation. Each frame is a blocking screen refresh on
+    -- e-ink, so tick slowly there and let the small status row carry the glyph:
+    -- a full-area repaint every 0.4s can keep UIManager's task loop dirty
+    -- forever on a slow display, and input polling (taps on Stop) then never
+    -- runs until the stream ends.
     local animation = createWaitingAnimation()
     local first_content_received = false
+    local animation_interval = Device:hasEinkScreen() and 1 or 0.4
 
-    -- Start animation
-    streamDialog._input_widget:setText(animation:getNextFrame(), true)
     local function updateAnimation()
         if not first_content_received then
-            streamDialog._input_widget:setText(animation:getNextFrame(), true)
-            UIManager:scheduleIn(0.4, updateAnimation)
+            streamDialog:setStatus(animation:getNextFrame() .. " " .. WAITING_TEXT)
+            UIManager:scheduleIn(animation_interval, updateAnimation)
         end
     end
+    streamDialog:setStatus(animation:getNextFrame() .. " " .. WAITING_TEXT)
     -- scheduleIn returns nothing; keep the function reference so unschedule can cancel it
     animation_task = updateAnimation
-    UIManager:scheduleIn(0.4, animation_task)
+    UIManager:scheduleIn(animation_interval, animation_task)
 
     local pending_delta = strbuf.new()  -- delta since the last UI flush
     local flush_scheduled = false
     local reasoning_was_ended = false
+    -- Text repaints are the slowest updates on e-ink: flushing less often keeps
+    -- a finished repaint from immediately re-arming the next one (same
+    -- dirty-loop starvation as the waiting animation).
+    local flush_interval = Device:hasEinkScreen() and 1.5 or 0.5
     local function flush_to_ui()
         flush_scheduled = false
         local delta = pending_delta:get()
@@ -905,7 +926,6 @@ function Querier:showStremDialog(res, request_title, request_identity)
                 UIManager:unschedule(animation_task)
                 animation_task = nil
             end
-            streamDialog._input_widget:setText("", true) -- Clear the animation
         end
         if first_content_received then
             if self.reasoning_phase_ended and not reasoning_was_ended then
@@ -921,7 +941,7 @@ function Querier:showStremDialog(res, request_title, request_identity)
             pending_delta:put(content or "")
             if not flush_scheduled then
                 flush_scheduled = true
-                UIManager:scheduleIn(0.5, flush_to_ui)
+                UIManager:scheduleIn(flush_interval, flush_to_ui)
             end
         end
     end)
@@ -977,7 +997,7 @@ function Querier:processStream(bgQuery, trunk_callback)
     end  
   
     local tool_calls   -- set to the accumulated array when LLM issues tool calls
-    local tool_call_acc = { current = {}, tools = {} }  -- persistent accumulator: { current={...}, tools={...} }
+    local tool_call_acc = { current = {}, tools = {}, responses_pending = {}, responses_index = 0 }  -- persistent accumulator
     local non200_start -- byte offset in result_buffer when non-200 line was received
     local check_interval_sec = 0.125 -- loop check interval: 125ms  
     local chunksize = 1024 * 16 -- buffer size for reading data
@@ -1294,19 +1314,17 @@ function Querier:processChunk(event, trunk_callback, result_buffer, reasoning_co
                     return nil
                 end
 
-                result_content    = ASUtils.json_default(cdelta.content, "")
+                local _dec = StreamDecoder.decode_openai(event)
+                result_content    = ASUtils.json_default(_dec.text, "")
+                if not self.reasoning_key and _dec.reasoning_key then
+                    self.reasoning_key = _dec.reasoning_key
+                end
                 if self.reasoning_key then
                     reasoning_key = self.reasoning_key
                 end
-                if not reasoning_key then
-                    -- find the key starts with "reason", "reasoning/reasoning_content/reasoning_details(table)"
-                    -- the reasoning_key will be needed when build a tool_calls response
-                    for k, _ in pairs(cdelta) do if k:sub(1, 6) == "reason" and type(cdelta[k]) == "string"
-                        then reasoning_key = k break end end
-                    self.reasoning_key = reasoning_key
-                end
-                reasoning_content = ASUtils.json_default(cdelta[reasoning_key], "")
+                reasoning_content = ASUtils.json_default(_dec.reasoning, "")
             end
+
         end
 
     -- 2. Gemini handles
@@ -1314,13 +1332,6 @@ function Querier:processChunk(event, trunk_callback, result_buffer, reasoning_co
         stop_reason = ASUtils.json_default(candidates[1].finishReason)
         local parts = koutil.tableGetValue(candidates, 1, "content", "parts") or {}
         for _, part in ipairs(parts) do
-            if part.text then
-                if ASUtils.json_default(part.thought) then
-                    reasoning_content = part.text
-                else
-                    result_content = part.text
-                end
-            end
             -- Gemini delivers a complete functionCall object in a single part
             local fc = ASUtils.json_default(part.functionCall)
             if fc then
@@ -1342,6 +1353,10 @@ function Querier:processChunk(event, trunk_callback, result_buffer, reasoning_co
             end
         end
 
+        local _dec = StreamDecoder.decode_gemini(event)
+        if type(_dec.text) == "string" then result_content = _dec.text end
+        if type(_dec.reasoning) == "string" then reasoning_content = _dec.reasoning end
+
     -- 3. Anthropic handles
     elseif anthropic_type then
         if anthropic_type == "content_block_start" then
@@ -1355,9 +1370,11 @@ function Querier:processChunk(event, trunk_callback, result_buffer, reasoning_co
         elseif anthropic_type == "content_block_delta" then
             local delta = event.delta
             if delta.type == "text_delta" then
-                result_content    = ASUtils.json_default(delta.text, "")
+                local _dec = StreamDecoder.decode_anthropic(event)
+                result_content    = ASUtils.json_default(_dec.text, "")
             elseif delta.type == "thinking_delta" then
-                reasoning_content = ASUtils.json_default(delta.thinking, "")
+                local _dec = StreamDecoder.decode_anthropic(event)
+                reasoning_content = ASUtils.json_default(_dec.reasoning, "")
             elseif delta.type == "input_json_delta" then
                 if not tool_call_acc.current.arguments_parts then
                     tool_call_acc.current.arguments_parts = strbuf.new()
@@ -1379,6 +1396,56 @@ function Querier:processChunk(event, trunk_callback, result_buffer, reasoning_co
         elseif anthropic_type == "message_stop" or
                anthropic_type == "message_start" or
                anthropic_type == "ping" then
+            return
+        end
+    end
+
+    -- 4. OpenAI Responses handles (native events, no longer transformed)
+    if type(event.type) == "string" and event.type:find("^response%.") then
+        local et = event.type
+        if et == "response.output_text.delta" then
+            result_content = event.delta or ""
+        elseif et:find("^response%.reasoning") and event.delta then
+            reasoning_content = event.delta
+            if et == "response.reasoning_summary_text.delta" then
+                reasoning_content = reasoning_content .. "\n"
+            end
+        elseif et == "response.output_item.added" then
+            local item = event.item
+            if type(item) == "table" and item.type == "function_call" then
+                tool_call_acc.responses_pending[item.id] = {
+                    id = item.id,
+                    call_id = item.call_id,
+                    name = item.name,
+                    arguments = strbuf.new(),
+                }
+            end
+            return
+        elseif et == "response.function_call_arguments.delta" then
+            local pending = tool_call_acc.responses_pending[event.item_id]
+            if pending then
+                pending.arguments:put(event.delta or "")
+            end
+            return
+        elseif et == "response.function_call_arguments.done" then
+            local pending = tool_call_acc.responses_pending[event.item_id]
+            if pending then
+                local args = event.arguments
+                if type(args) ~= "string" then
+                    args = pending.arguments:get()
+                end
+                local tc_index = tool_call_acc.responses_index or 0
+                tool_call_acc.responses_index = tc_index + 1
+                table.insert(tool_call_acc.tools, {
+                    index = tc_index,
+                    id = pending.call_id or pending.id,
+                    name = pending.name,
+                    arguments = args,
+                })
+                tool_call_acc.responses_pending[event.item_id] = nil
+                stop_reason = "tool_calls"
+            end
+        elseif et == "response.completed" then
             return
         end
     end

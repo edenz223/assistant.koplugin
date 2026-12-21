@@ -30,11 +30,11 @@ local tests = {
     -- 1. Built-in flag defaults
     -- =========================================================================
 
-    test("builtin_prompts: all 13 keys exist", function()
+    test("builtin_prompts: all 14 keys exist", function()
         local keys = {
             "term_xray", "dictionary", "quick_note", "vocabulary", "grammar",
             "translate", "summarize", "simplify", "key_points", "ELI5",
-            "explain", "historical_context", "wikipedia",
+            "explain", "historical_context", "wikipedia", "flashcards",
         }
         for idx, key in ipairs(keys) do
             -- `idx` rather than `_`: the gettext guard forbids a discarded `_`.
@@ -42,12 +42,21 @@ local tests = {
         end
     end),
 
-    test("builtin_prompts: use_book_context == true on the 5 expected keys", function()
-        local true_keys = { "summarize", "key_points", "ELI5", "explain", "historical_context" }
+    test("builtin_prompts: use_book_context == true on the 6 expected keys", function()
+        local true_keys = { "summarize", "key_points", "ELI5", "explain", "historical_context", "flashcards" }
         for idx, key in ipairs(true_keys) do
             assert.equal(M.builtin_prompts[key].use_book_context, true,
                 key .. ".use_book_context should be true")
         end
+    end),
+
+    test("flashcards: does not use web search or follow-up suggestions", function()
+        local prompt = M.builtin_prompts.flashcards
+        assert.equal(prompt.use_websearch, false)
+        assert.equal(prompt.show_suggestions, false)
+        assert.matches(prompt.user_prompt, '"cards"')
+        assert.matches(prompt.user_prompt, '"question"')
+        assert.matches(prompt.user_prompt, '"answer"')
     end),
 
     test("builtin_prompts: use_book_context == false on the other 8 keys", function()
@@ -86,7 +95,6 @@ local tests = {
     -- =========================================================================
 
     test("getMergedPrompts: field-level merge (explain flipped to false)", function()
-        M.invalidateCache()
         local merged = M.getMergedPrompts({ explain = { use_book_context = false } })
         assert.equal(merged.explain.use_book_context, false,
             "explain.use_book_context should be overridden to false")
@@ -96,19 +104,69 @@ local tests = {
     end),
 
     test("getMergedPrompts: flip default-false vocabulary up to true", function()
-        M.invalidateCache()
         local merged = M.getMergedPrompts({ vocabulary = { use_book_context = true } })
         assert.equal(merged.vocabulary.use_book_context, true,
             "vocabulary.use_book_context should be flipped to true")
         assert.notNil(merged.vocabulary.text, "vocabulary.text should be preserved")
     end),
 
-    test("getMergedPrompts: nil conf after invalidateCache returns built-in defaults", function()
-        M.invalidateCache()
+    test("getMergedPrompts: nil conf returns built-in defaults", function()
         local merged = M.getMergedPrompts(nil)
         assert.equal(merged.summarize.use_book_context, true, "summarize should default true")
         assert.equal(merged.vocabulary.use_book_context, false, "vocabulary should default false")
         assert.equal(merged.explain.use_book_context, true, "explain should default true")
+    end),
+
+    test("getMergedPrompts: each call uses the supplied configuration", function()
+        local first = M.getMergedPrompts({ explain = { text = "First label" } })
+        local second = M.getMergedPrompts({ explain = { text = "Second label" } })
+        assert.equal("First label", first.explain.text)
+        assert.equal("Second label", second.explain.text)
+    end),
+
+    test("getMergedPrompts: callers receive isolated prompt tables", function()
+        local configured = { explain = { text = "Configured label" } }
+        local merged = M.getMergedPrompts(configured)
+        merged.explain.user_input = "question-specific"
+        merged.vocabulary.user_input = "also question-specific"
+        assert.equal(nil, M.builtin_prompts.explain.user_input)
+        assert.equal(nil, M.builtin_prompts.vocabulary.user_input)
+        assert.equal(nil, configured.explain.user_input)
+    end),
+
+    test("getSortedPrompts: filters are applied independently on every call", function()
+        local merged = M.getMergedPrompts(nil)
+        local visible = M.getSortedPrompts(merged, function(prompt)
+            return prompt.visible ~= false
+        end, false)
+        local followup = M.getSortedPrompts(merged, function(prompt)
+            return prompt.visible ~= false and (prompt.order or 1000) >= 0
+        end, false)
+        local visible_ids = {}
+        local followup_ids = {}
+        for i, prompt in ipairs(visible) do
+            visible_ids[prompt.idx] = true
+        end
+        for i, prompt in ipairs(followup) do
+            followup_ids[prompt.idx] = true
+        end
+        assert.isTrue(visible_ids.dictionary)
+        assert.isTrue(visible_ids.term_xray)
+        assert.equal(nil, followup_ids.dictionary)
+        assert.equal(nil, followup_ids.term_xray)
+        assert.isTrue(followup_ids.explain)
+    end),
+
+    test("getSortedPrompts: search labels follow the current call options", function()
+        local merged = M.getMergedPrompts({ wikipedia = { use_websearch = true } })
+        local with_search = M.getSortedPrompts(merged, function(prompt, idx)
+            return idx == "wikipedia"
+        end, true)
+        local without_search = M.getSortedPrompts(merged, function(prompt, idx)
+            return idx == "wikipedia"
+        end, false)
+        assert.equal(M.WEBSEARCH_ICON .. M.builtin_prompts.wikipedia.text, with_search[1].text)
+        assert.equal(M.builtin_prompts.wikipedia.text, without_search[1].text)
     end),
 
     -- =========================================================================

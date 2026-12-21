@@ -701,6 +701,47 @@ local function genMenuSettings(assistant)
                     end
                 },
                 {
+                    -- @translators: 'Translate' is the built-in selection action; its result goes straight into the annotations.
+                    text = _("'Translate' as Annotation"),
+                    enabled_func = function () return assistant.settings:readSetting("ai_translate_override", false) end,
+                    checked_func = function () return assistant.settings:readSetting("auto_annotate_translation", false) end,
+                    callback = function ()
+                        local enabled = not assistant.settings:readSetting("auto_annotate_translation", false)
+                        assistant.settings:saveSetting("auto_annotate_translation", enabled)
+                        if enabled then
+                            assistant.settings:saveSetting("compact_translate_overlay", false)
+                            -- The switch arms a future action; say what it will do.
+                            Notification:notify(_("The built-in 'Translate' will save its result as an annotation and show it in a small overlay."), Notification.SOURCE_ALWAYS_SHOW)
+                        end
+                        assistant.updated = true
+                    end,
+                    hold_callback = function ()
+                        UIManager:show(InfoMessage:new{
+                            text = _([[Only the built-in 'Translate' action (the one replaced by "Use AI Assistant for 'Translate'") follows this switch: its result is saved as the note of a new highlight for the selection and shown in a small floating overlay above it, instead of the result window. The Assistant's own Translate buttons always open the result window. When saving fails, the result window opens as usual. This option and "'Translate' in Compact Mode" are mutually exclusive.]])
+                        })
+                    end
+                },
+                {
+                    -- @translators: 'Translate' is the built-in selection action; its result is shown in a small floating overlay.
+                    text = _("'Translate' in Compact Mode"),
+                    enabled_func = function () return assistant.settings:readSetting("ai_translate_override", false) end,
+                    checked_func = function () return assistant.settings:readSetting("compact_translate_overlay", false) end,
+                    callback = function ()
+                        local enabled = not assistant.settings:readSetting("compact_translate_overlay", false)
+                        assistant.settings:saveSetting("compact_translate_overlay", enabled)
+                        if enabled then
+                            assistant.settings:saveSetting("auto_annotate_translation", false)
+                            Notification:notify(_("The built-in 'Translate' will show its result in a small overlay without saving an annotation."), Notification.SOURCE_ALWAYS_SHOW)
+                        end
+                        assistant.updated = true
+                    end,
+                    hold_callback = function ()
+                        UIManager:show(InfoMessage:new{
+                            text = _([[Only the built-in 'Translate' action (the one replaced by "Use AI Assistant for 'Translate'") follows this switch: its result is shown in a small floating overlay above the selection instead of the result window, without saving a highlight or annotation. The Assistant's own Translate buttons always open the result window. This option and "'Translate' as Annotation" are mutually exclusive.]])
+                        })
+                    end
+                },
+                {
                     text = _("Smart Dictionary Lookup for 'Translate'"),
                     checked_func = function () return assistant.settings:readSetting("ai_smart_dictionary", false) end,
                     callback = function()
@@ -759,6 +800,10 @@ File configuration.lua will be preserved.]]),
             text = _("OTA Update"),
             callback = function(touchmenu_instance)
                 local ota_github_url = assistant.config:getFeature("ota_github_url", "https://codeload.github.com/omer-faruq/assistant.koplugin")
+                local default_repo = "omer-faruq/assistant.koplugin"
+                if Updater.extractRepoFromUrl then
+                    default_repo = Updater.extractRepoFromUrl(ota_github_url) or default_repo
+                end
                 local version_input
                 local default_version = Updater.getDefaultOtaInput(assistant) or "main"
                 local current_version = tostring(meta.version)
@@ -779,10 +824,12 @@ File configuration.lua will be preserved.]]),
                     desc_text = T("<b>OTA URL:</b>  %1\n\n- %2 %3\n- %4 main",
                         ota_github_url, current_version_label, current_version_display, dev_branch_label)
                 end
+                desc_text = desc_text .. "\n\n" ..
+                    _("Tip: enter user/repo for a fork (main branch) or user/repo@branch for a specific branch or tag.")
                 version_input = InputDialog:new{
                     title = T("%1 - %2 %3", _("OTA Update"), meta.fullname, current_version_display),
                     input = default_version,
-                    input_hint = _("branch or tag name"),
+                    input_hint = _("branch, tag, user/repo or user/repo@branch"),
                     description = TextUtils.bold_format(desc_text),
                     buttons = {
                         -- The cancellation button should be kept on the left
@@ -798,8 +845,18 @@ File configuration.lua will be preserved.]]),
                                 text = _("Update"),
                                 callback = function()
                                     NetUtils.runWhenOnlineFast(function()
-                                        local version = version_input:getInputText()
+                                        local version = version_input:getInputText() or ""
+                                        version = version:match("^%s*(.-)%s*$")
                                         if version == "" then version = "main" end
+                                        if Updater.parseOtaInput then
+                                            local parsed_repo = Updater.parseOtaInput(version, default_repo)
+                                            if not parsed_repo then
+                                                UIManager:show(InfoMessage:new{
+                                                    text = T(_("OTA update failed: invalid input %1. Use a branch, tag, user/repo or user/repo@branch."), version),
+                                                })
+                                                return
+                                            end
+                                        end
                                         UIManager:close(version_input)
                                         touchmenu_instance:closeMenu()
                                         Updater.otaUpgrade(assistant, version)

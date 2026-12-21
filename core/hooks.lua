@@ -166,7 +166,8 @@ function M.syncTranslateOverride(assistant)
             end
             NetUtils.runWhenOnlineFast(function()
                 Trapper:wrap(function()
-                    Lookup.showTranslateOrDictionary(assistant, text)
+                    -- true: the built-in action honors Translate as Annotation
+                    Lookup.showTranslateOrDictionary(assistant, text, true)
                 end)
             end)
         end
@@ -291,10 +292,9 @@ end
 function M.rebuildShowOnMainButtons(assistant)
   if not assistant.ui.document then return end
 
-  Prompts.invalidateCache()
-  Prompts.getMergedPrompts(assistant.config:getFeature("prompts"))
+  local merged_prompts = Prompts.getMergedPrompts(assistant.config:getFeature("prompts"))
 
-  local showOnMain = Prompts.getSortedPrompts(function (prompt, idx)
+  local showOnMain = Prompts.getSortedPrompts(merged_prompts, function (prompt, idx)
     if prompt.visible == false then
       return false
     end

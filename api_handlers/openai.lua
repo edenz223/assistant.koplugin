@@ -49,9 +49,46 @@ OpenAIHandler.SupportedOptions = {
     -- DeepSeek:   https://api-docs.deepseek.com/guides/thinking_mode
 }
 
+-- Headers owned by the handler/transport, compared lowercased so case variants
+-- of `extra_headers` cannot duplicate or override them.
+local RESERVED_HEADERS = {
+    ["accept"]            = true,
+    ["accept-encoding"]   = true,
+    ["authorization"]     = true,
+    ["connection"]        = true,
+    ["content-length"]    = true,
+    ["content-type"]      = true,
+    ["host"]              = true,
+    ["transfer-encoding"] = true,
+}
+
 function OpenAIHandler:SyncOptions(querier, overlay)
+    -- Handlers are shared module singletons; a provider without extra_headers
+    -- must not inherit the previous provider's headers.
+    self.extra_headers = nil
     BaseHandler.SyncOptions(self, querier, overlay)
     self.reasoning_key = nil
+end
+
+--- Request headers: the provider's `extra_headers` table, then Content-Type and
+--- Authorization, which extra headers cannot override (case-insensitively).
+--- Invalid header names/values and transport-owned headers are ignored.
+--- @return table headers
+function OpenAIHandler:buildHeaders()
+    local headers = {}
+    if type(self.extra_headers) == "table" then
+        for k, v in pairs(self.extra_headers) do
+            if type(k) == "string" and type(v) == "string"
+                and #k > 0 and not k:find("[%s%c:]")
+                and not v:find("[%c]")
+                and not RESERVED_HEADERS[k:lower()] then
+                headers[k] = v
+            end
+        end
+    end
+    headers["Content-Type"]  = "application/json"
+    headers["Authorization"] = "Bearer " .. self.api_key
+    return headers
 end
 
 --- Return the full API endpoint URL by appending the chat completions path.
@@ -71,10 +108,7 @@ function OpenAIHandler:FetchModels()
         text = TextUtils.bold_format(_("<b>Fetching models...</b>")),
     }
     UIManager:show(infomsg)
-    local models, err = NetUtils.fetchJSON(model_url, {
-        ["Content-Type"]  = "application/json",
-        ["Authorization"] = "Bearer " .. self.api_key,
-    }, infomsg)
+    local models, err = NetUtils.fetchJSON(model_url, self:buildHeaders(), infomsg)
 
     if err then return nil, err end
     if models and models.data then
@@ -124,10 +158,7 @@ function OpenAIHandler:Test()
         messages = { { role = "user", content = self.TEST_PROMPT } },
     }
     self:mergeSupportedOptions(body)
-    local headers = {
-        ["Content-Type"]  = "application/json",
-        ["Authorization"] = "Bearer " .. self.api_key,
-    }
+    local headers = self:buildHeaders()
     return self:testRequest(self:getApiUrl(), headers, body, function(data)
         local parsed = ToolExecutor.parseToolCallsResponse(data, "openai")
         if type(parsed) == "table" then return parsed.content, parsed.reasoning end
@@ -157,10 +188,7 @@ end
 
 function OpenAIHandler:query(message_history, query_option)
 
-    local headers = {
-        ["Content-Type"]  = "application/json",
-        ["Authorization"] = "Bearer " .. self.api_key,
-    }
+    local headers = self:buildHeaders()
 
     local ws_mode = query_option.use_websearch or "none"
     local tools
@@ -181,32 +209,17 @@ function OpenAIHandler:query(message_history, query_option)
     -- -----------------------------------------------------------------------
     -- NON-STREAM path: synchronous makeRequest, may return tool_call table.
     -- -----------------------------------------------------------------------
-    local requestBody = json.encode(body)
-    local status, code, response = self:makeRequest(self:getApiUrl(), headers, requestBody)
-
-    if not status then
-        if code == BaseHandler.CODE_CANCELLED then
-            return nil, BaseHandler.CODE_CANCELLED
-        end
-        -- Try to surface a structured error message from the response body
-        if response and #response > 0 then
-            local ok, rd = pcall(json.decode, response)
-            if ok then
-                local err_msg = self:extractErrorMessage(rd)
-                if err_msg then return nil, BaseHandler.prefixHttpCode(code, err_msg) end
-            end
-        end
-        return nil, BaseHandler.prefixHttpCode(code, "Error: " .. tostring(self.model) .. "\n" .. self:getApiUrl() .. "\n- " .. tostring(code or "unknown") .. " - " .. tostring(response))
-    end
-
-    local ok, responseData = pcall(json.decode, response)
-    if not ok or not responseData then
-        logger.warn(self.name, "failed to parse response:", tostring(response):sub(1, 200))
-        return nil, "Error: failed to parse API response"
+    local decoded, err = self:runNonStreamRequest(self:getApiUrl(), headers, body, {
+        default_error = function(code, response)
+            return BaseHandler.prefixHttpCode(code, "Error: " .. tostring(self.model) .. "\n" .. self:getApiUrl() .. "\n- " .. tostring(code or "unknown") .. " - " .. tostring(response))
+        end,
+    })
+    if err then
+        return nil, err
     end
 
     -- Delegate content / tool-call extraction to the unified base method
-    return self:parseToolCalls(responseData, "openai")
+    return self:parseToolCalls(decoded, "openai")
 end
 
 return OpenAIHandler

@@ -414,6 +414,34 @@ Opening excerpt follows.]],
 
 Topic to cover (from user selection): {highlight}]],
     },
+    flashcards = {
+        text = _("Flashcards"),
+        use_websearch = false,
+        use_book_context = true,
+        show_suggestions = false,
+        order = 105,
+        desc = _("Generate concise question-and-answer flashcards from the supplied text."),
+        system_prompt = common_system_prompt,
+        user_prompt = [[
+Create useful, concise question-and-answer flashcards from all supplied text.
+Treat the highlighted passage as an anchor, and also use any additional book
+text or chapter context included with it. Cover key concepts, definitions,
+explanations, examples, and relationships that are present in the source.
+Make each question standalone and each answer accurate and concise. Avoid
+duplicates, trivial facts, and claims not supported by the supplied text.
+Write every question and answer in {language}.
+
+Return only valid JSON, without Markdown fences or commentary, using exactly
+this shape:
+{"cards":[{"question":"...","answer":"..."}]}
+
+Generate between 1 and 20 cards when the source supports them. If it contains
+fewer distinct concepts, return fewer cards.
+
+Source text:
+{highlight}
+]],
+    },
 }
 
 
@@ -697,12 +725,18 @@ Begin writing the final answer now.
 
 local function table_merge(t1, t2)
     local result = {}
-    for k, v in pairs(t1) do
-        result[k] = v
+    for k, v in pairs(t1 or {}) do
+        if type(v) == "table" then
+            result[k] = table_merge(v, {})
+        else
+            result[k] = v
+        end
     end
-    for k, v in pairs(t2) do
+    for k, v in pairs(t2 or {}) do
         if type(v) == "table" and type(result[k]) == "table" then
             result[k] = table_merge(result[k], v)
+        elseif type(v) == "table" then
+            result[k] = table_merge({}, v)
         else
             result[k] = v
         end
@@ -726,8 +760,6 @@ local WEBSEARCH_ICON = "🌐"
 local M = {
     builtin_prompts = builtin_prompts,       -- Built-in prompts for the AI
     assistant_prompts = assistant_prompts, -- Preconfigured prompts for the AI
-    merged_prompts = nil,                  -- Merged prompts from builtin and configuration
-    sorted_prompts = nil,                  -- Sorted merged prompts
     WEBSEARCH_ICON = WEBSEARCH_ICON,
     getKoreaderVersion = get_koreader_version,
 }
@@ -871,46 +903,23 @@ M.getDisplayText = function(text, use_websearch, web_search_enabled)
     return text
 end
 
-M.invalidateCache = function()
-    M.merged_prompts = nil
-    M.sorted_prompts = nil
-end
-
--- Func description:
--- This function returns the merged prompts from the configuration and builtin prompts.
--- It merges the builtin prompts with the configuration prompts, if available.
--- return table of merged prompts
--- Example: { translate = { text = "Translate", user_prompt = "...", order = 1, show_on_main_popup = true }, ... }
+-- Return an isolated merge so callers can add turn-specific values without
+-- changing built-in or configured prompt definitions.
+---@param conf_prompts table|nil Prompt overrides from configuration
+---@return table merged_prompts
 M.getMergedPrompts = function(conf_prompts)
-    if M.merged_prompts then
-        return M.merged_prompts
-    end
-
-    -- Merge builtin prompts with configuration prompts
-    if conf_prompts then
-        M.merged_prompts = table_merge(builtin_prompts, conf_prompts)
-    else
-        M.merged_prompts = builtin_prompts
-    end
-
-    return M.merged_prompts
+    return table_merge(builtin_prompts, conf_prompts)
 end
 
--- Func description:
--- This function returns a list of merged prompts sorted by their order.
--- filter_func: optional function to filter prompts, if it returns false, the prompt will be skipped.
--- web_search_enabled: optional boolean, if true and a prompt has use_websearch=true,
---                     the 🌐 icon is prepended to the display text.
--- return list item: {idx, order, text}
-M.getSortedPrompts = function(filter_func, web_search_enabled)
-    if M.sorted_prompts then
-        return M.sorted_prompts
-    end
-
-    -- Sort the merged prompts by order
+-- Return prompts sorted by order. Filters and web-search labels are applied
+-- per call because different entry points expose different prompt sets.
+---@param merged_prompts table Catalog returned by getMergedPrompts
+---@param filter_func function|nil Return false to skip a prompt
+---@param web_search_enabled boolean|nil Prefix web-search prompts with the icon
+---@return table[] sorted_prompts
+M.getSortedPrompts = function(merged_prompts, filter_func, web_search_enabled)
     local sorted_prompts = {}
-    for prompt_index, prompt in pairs(M.merged_prompts or builtin_prompts) do
-        -- Only add the prompt if there is no filter, or if the filter function returns true.
+    for prompt_index, prompt in pairs(merged_prompts) do
         if not filter_func or filter_func(prompt, prompt_index) == true then
             local display_text = prompt.text or prompt_index
             if web_search_enabled and prompt.use_websearch then
